@@ -192,6 +192,15 @@ const SAFE_EXACT = new Set([
   'liuli_cottage_status',
 ]);
 
+const OWNER_WEB_TOOLS = new Set([
+  'mcp__snowluma__qq_web_play',
+  'mcp__snowluma__qq_web_send_screenshot',
+  'mcp__snowluma__qq_web_close',
+  'qq_web_play',
+  'qq_web_send_screenshot',
+  'qq_web_close',
+])
+
 // 「分流已启用」标志：该文件存在时，旧 Minecraft MCP（假玩家）工具一律拒绝执行。
 // 目的：分类器判 chat 或异常时，琉璃不得绕过 Numen 直接用旧工具操作游戏。
 // 开关文件化，避免每次改配置都要动代码；无该文件时行为与改动前完全一致。
@@ -205,6 +214,47 @@ function routingBlockActive() {
 
 function nameIsMcBlocked(name) {
   return typeof name === 'string' && name.startsWith('mcp__minecraft__') && (routingBlockActive() || nativeModeEnabled())
+}
+
+// ComfyUI 生图属于本机 GPU 重负载能力：仅允许桥接登记的主人当前 QQ 私聊会话（非群聊、非游戏回合）访问。
+function resolveBridgeRootForComfy() {
+  const candidates = []
+  try { if (process.env?.QQ_BRIDGE_ROOT) candidates.push(process.env.QQ_BRIDGE_ROOT) } catch {}
+  try {
+    const dshHome = process.env?.DSH_HOME || path.join(os.homedir(), '.dsh')
+    candidates.push(path.resolve(fs.realpathSync(path.join(dshHome, 'plugins', 'qq-agent-presets')), '..', '..'))
+  } catch {}
+  try {
+    candidates.push(path.resolve(fs.realpathSync(path.join(os.homedir(), '.dsh', 'plugins', 'qq-agent-presets')), '..', '..'))
+  } catch {}
+  for (const root of candidates) {
+    try {
+      if (root && fs.existsSync(path.join(root, 'config.json')) && fs.existsSync(path.join(root, 'state', 'sessions.json'))) {
+        return root
+      }
+    } catch {}
+  }
+  return null
+}
+
+function isOwnerQqDrawingSession(agent) {
+  try {
+    if (!agent?.id || agent.id !== agent.session?.id) return false
+    const root = resolveBridgeRootForComfy()
+    if (!root) return false
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'))
+    const ownerQQ = String(cfg.ownerQQ ?? '').trim()
+    if (!/^\d+$/.test(ownerQQ)) return false
+    const state = JSON.parse(fs.readFileSync(path.join(root, 'state', 'sessions.json'), 'utf8'))
+    const key = `private:${ownerQQ}`
+    if (state.sessions?.[key] !== agent.id) return false
+    const policy = JSON.parse(state.sessionPolicies?.[key] ?? 'null')
+    return Array.isArray(policy)
+      && ['reserved2', 'chat', 'reserved', 'closed-agent'].includes(policy[0])
+      && ['qq-chat-v2', 'qq-chat'].includes(policy[1])
+  } catch {
+    return false
+  }
 }
 
 export function apply(ctx) {
@@ -260,12 +310,15 @@ export function apply(ctx) {
   if (typeof ctx.on === 'function') {
     ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
       const assembled = await next()
-      const tools = assembled.tools.filter((tool) =>
+      const baseTools = assembled.tools.filter((tool) =>
         !((routingBlockActive() || nativeModeEnabled()) && tool.name.startsWith('mcp__minecraft__'))
         && !(tool.name.startsWith('mcp__numen__') && tool.name !== 'mcp__numen__list_companions')
         && (!isGameTurn(_context.agent) || GAME_READ_TOOLS.has(tool.name))
         && (!OWNER_TOOLS.has(tool.name) || isOwnerAgent(_context.agent))
         && !RESTRICTED_SET.has(tool.name))
+      const comfyAllowed = !isGameTurn(_context.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(_context.agent)
+      const visibleBase = comfyAllowed ? baseTools : baseTools.filter((tool) => !tool.name.startsWith('mcp__comfyui__'))
+      const tools = comfyAllowed ? visibleBase : visibleBase.filter((tool) => !OWNER_WEB_TOOLS.has(tool.name))
       return tools.length === assembled.tools.length ? assembled : { ...assembled, tools }
     })
   }
@@ -276,6 +329,8 @@ export function apply(ctx) {
     if (typeof name !== 'string' || name.length === 0) return '工具名无效，已拒绝'
     if (isGameTurn(exec?.agent) && !GAME_READ_TOOLS.has(name)) return '游戏来源回合只允许只读工具及受限游戏回复，不能修改 QQ 人设/记忆或发送 QQ 消息'
     if (OWNER_TOOLS.has(name)) return isOwnerAgent(exec?.agent) ? undefined : '仅主人当前私聊会话可执行 Numen 动作'
+    if (name.startsWith('mcp__comfyui__')) return (!isGameTurn(exec?.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(exec?.agent)) ? undefined : '仅主人当前私聊会话可使用本地生图能力'
+    if (OWNER_WEB_TOOLS.has(name)) return (!isGameTurn(exec?.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(exec?.agent)) ? undefined : '仅主人当前私聊会话可使用安全网页交互能力'
     if (SAFE_EXACT.has(name)) return
     // 分流启用后，Minecraft 只能经 Numen 执行；旧 MCP 假玩家工具在执行期被阻断。
     if (nameIsMcBlocked(name)) {

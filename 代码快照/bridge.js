@@ -220,6 +220,7 @@ import { compactModelMessage } from './qq-model-view.js';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
 import { searchCandidates, materializeCandidate, readAsset } from './image-assets.js';
 import { createCottagePhotoRenderer, assertPngBuffer } from './cottage-photo.js';
+import { createWebPlayController } from './web-play.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, resolveFfmpeg, safeJoinLibrary } from './send-voice-lib.js';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
@@ -1217,6 +1218,7 @@ function loadConfig() {
     collectSticker: true,
     getSelfImage: true,
     sendCottagePhoto: true,
+    webPlay: true,
     sendVoice: false,
     ...(cfg.socialV2.tools ?? {})
   };
@@ -1289,6 +1291,25 @@ function loadConfig() {
     pluginRoot: '',
     edgePath: '',
     ...((cfg.socialV2?.cottagePhoto && typeof cfg.socialV2.cottagePhoto === 'object' && !Array.isArray(cfg.socialV2.cottagePhoto)) ? cfg.socialV2.cottagePhoto : {})
+  };
+
+  cfg.socialV2.webPlay = {
+    enabled: true,
+    ownerOnly: true,
+    proxyUrl: 'http://127.0.0.1:7897',
+    requireProxy: true,
+    allowedDomains: ['100bcards.com'],
+    allowedSubresourceDomains: [],
+    blockThirdPartyTrackers: true,
+    allowPublicPassiveCdn: false,
+    idleTimeoutMs: 180000,
+    actionTimeoutMs: 20000,
+    screenshotCooldownMs: 5000,
+    width: 1080,
+    height: 1080,
+    attachVision: true,
+    edgePath: '',
+    ...((cfg.socialV2?.webPlay && typeof cfg.socialV2.webPlay === 'object' && !Array.isArray(cfg.socialV2.webPlay)) ? cfg.socialV2.webPlay : {})
   };
 
   // socialV2.initialPromptMaxChars：会话「初始提示词」的字数上限。config.json 是用户可编辑的，
@@ -2921,6 +2942,222 @@ const classifierHandlers = new Map();   // sessionId -> onEvent(frame.event)
     }
   }
 
+  let webPlayRenderer = null;
+  const webPlayShotSentAt = new Map();
+
+  function webPlayHttpStatus(error, fallbackStatus = 500) {
+    if (Number.isInteger(error?.status)) return error.status;
+    const msg = String(error?.message ?? '');
+    if (
+      msg.startsWith('WEB_PLAY_DOMAIN_BLOCKED')
+      || msg.startsWith('WEB_PLAY_PRIVATE_OR_LOCAL_BLOCKED')
+      || msg.startsWith('WEB_PLAY_SCHEME_BLOCKED')
+      || msg.startsWith('WEB_PLAY_CREDENTIALS_BLOCKED')
+      || msg.startsWith('WEB_PLAY_PORT_BLOCKED')
+      || msg === 'WEB_PLAY_DISABLED'
+    ) return 403;
+    if (
+      msg === 'URL_INVALID'
+      || msg === 'WEB_PLAY_SELECTOR_INVALID'
+      || msg === 'WEB_PLAY_SESSION_NOT_OPEN'
+      || msg === 'ACTIONS_MUST_BE_ARRAY'
+      || msg.startsWith('TOO_MANY_ACTIONS')
+      || msg.startsWith('ACTION_')
+      || msg.startsWith('CLICK_MISSING_')
+      || msg.startsWith('DRAG_MISSING_')
+      || msg.startsWith('TYPE_TEXT_')
+      || msg.startsWith('KEY_NOT_')
+      || msg.startsWith('WEB_PLAY_PROXY_INVALID')
+      || msg.startsWith('WEB_PLAY_PROXY_SCHEME')
+      || msg.startsWith('WEB_PLAY_PROXY_CREDENTIALS')
+      || msg.startsWith('WEB_PLAY_PROXY_MUST_BE_LOOPBACK')
+      || msg.startsWith('WEB_PLAY_PROXY_PORT')
+    ) return 400;
+    if (msg.startsWith('WEB_PLAY_PROXY_UNREACHABLE') || msg.startsWith('EDGE_') || msg.startsWith('BROWSER_')) return 503;
+    return fallbackStatus;
+  }
+
+  function assertWebPlayTargetAllowed(key) {
+    const k = String(key ?? '').trim();
+    const keyMatch = /^(group|private):(\d+)$/.exec(k);
+    if (!keyMatch) {
+      const err = new Error('key 格式应为 group:群号 或 private:QQ号');
+      err.status = 400;
+      throw err;
+    }
+    const kind = keyMatch[1];
+    const id = Number(keyMatch[2]);
+    if (!modeAllowed(k, kind, id, cfg, currentMode)) {
+      const err = new Error('目标不在当前模式允许范围内');
+      err.status = 403;
+      throw err;
+    }
+    const ownerOnly = cfg.socialV2?.webPlay?.ownerOnly !== false;
+    const ownerKey = `private:${String(cfg.ownerQQ ?? '').trim()}`;
+    if (ownerOnly && (kind !== 'private' || !cfg.ownerQQ || k !== ownerKey)) {
+      const err = new Error('安全网页交互仅限主人私聊会话使用');
+      err.status = 403;
+      throw err;
+    }
+    return { key: k, kind, id };
+  }
+
+  async function runWebPlayV2(key, options = {}) {
+    assertWebPlayTargetAllowed(key);
+    if (!webPlayRenderer) {
+      const err = new Error('网页交互控制器尚未就绪');
+      err.status = 503;
+      throw err;
+    }
+    try {
+      const wpCfg = cfg.socialV2?.webPlay ?? {};
+      const res = await webPlayRenderer.run({
+        url: options.url,
+        actions: options.actions,
+        waitAfterMs: options.waitAfterMs,
+        screenshot: options.screenshot !== false
+      });
+      let pngInfo = null;
+      if (res.buffer) {
+        pngInfo = assertPngBuffer(res.buffer);
+      }
+      return {
+        summary: res.summary,
+        ...(pngInfo ? { bytes: pngInfo.bytes, width: pngInfo.width, height: pngInfo.height } : {}),
+        ...(pngInfo && wpCfg.attachVision !== false ? { visionBase64: res.buffer.toString('base64') } : {})
+      };
+    } catch (error) {
+      error.status = webPlayHttpStatus(error, 500);
+      throw error;
+    }
+  }
+
+  async function sendWebPlayScreenshotV2(key, options = {}) {
+    const { key: k, kind, id } = assertWebPlayTargetAllowed(key);
+    if (shouldBlockSilentReply(k)) {
+      const err = new Error('静默模式已开启，当前不允许发送');
+      err.status = 403;
+      throw err;
+    }
+    if (!webPlayRenderer) {
+      const err = new Error('网页交互控制器尚未就绪');
+      err.status = 503;
+      throw err;
+    }
+
+    const assertSendAllowed = captureSendGuard(k, { checkV2Freshness: true });
+    try { assertSendAllowed(); } catch (e) { e.status = e.status || 409; throw e; }
+
+    const cleanCaption = options.caption !== undefined && options.caption !== null
+      ? String(options.caption).trim().slice(0, 80)
+      : '';
+    if (cleanCaption && SENSITIVE_RE.test(cleanCaption)) {
+      const err = new Error('配文含敏感信息，已阻止发送');
+      err.status = 403;
+      throw err;
+    }
+
+    const wpCfg = cfg.socialV2?.webPlay ?? {};
+    const cooldownMs = Math.max(0, Number(wpCfg.screenshotCooldownMs) || 0);
+    const prevSentAt = webPlayShotSentAt.get(k) || 0;
+    const startAt = Date.now();
+    if (cooldownMs > 0 && prevSentAt > 0 && (startAt - prevSentAt) < cooldownMs) {
+      const waitSec = Math.max(1, Math.ceil((cooldownMs - (startAt - prevSentAt)) / 1000));
+      const err = new Error(`网页截图发送太频繁了，请 ${waitSec} 秒后再试`);
+      err.status = 429;
+      throw err;
+    }
+    webPlayShotSentAt.set(k, startAt);
+
+    let onebotDispatched = false;
+    try {
+      const deadlineAt = startAt + Math.max(8000, Number(wpCfg.actionTimeoutMs) || 20000) + 12000;
+      const shot = await webPlayRenderer.captureScreenshot({
+        url: options.url,
+        actions: options.actions,
+        waitAfterMs: options.waitAfterMs
+      });
+      const pngInfo = assertPngBuffer(shot.buffer);
+      try { assertSendAllowed(); } catch (e) { e.status = e.status || 409; throw e; }
+
+      const segments = [];
+      if (options.replyToMessageId !== undefined && options.replyToMessageId !== null && String(options.replyToMessageId).trim() !== '') {
+        segments.push({ type: 'reply', data: { id: String(options.replyToMessageId).trim() } });
+      }
+      if (kind === 'group' && options.atUserId !== undefined && options.atUserId !== null && String(options.atUserId).trim() !== '') {
+        segments.push({ type: 'at', data: { qq: String(options.atUserId).trim() } });
+      }
+      const plainCaption = cleanCaption ? mdToPlain(cleanCaption).trim().slice(0, 80) : '';
+      if (plainCaption) {
+        if (SENSITIVE_RE.test(plainCaption)) {
+          const err = new Error('配文含敏感信息，已阻止发送');
+          err.status = 403;
+          throw err;
+        }
+        segments.push({ type: 'text', data: { text: plainCaption + '\n' } });
+      }
+      segments.push({ type: 'image', data: { file: 'base64://' + shot.buffer.toString('base64') } });
+
+      const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+      const params = kind === 'private'
+        ? { user_id: Number(id), message: segments }
+        : { group_id: Number(id), message: withGroupPeerMention(kind, id, segments, cfg.groupAutoAt) };
+      const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+
+      const data = await enqueueSendChain(k, async () => {
+        await sleep(randInt(180, 450));
+        if (Date.now() > deadlineAt) {
+          const err = new Error('网页截图发送排队超时，已取消发送');
+          err.status = 504;
+          throw err;
+        }
+        try { assertSendAllowed(); } catch (e) { e.status = e.status || 409; throw e; }
+        if (shouldBlockSilentReply(k)) {
+          const err = new Error('静默模式已开启，当前不允许发送');
+          err.status = 403;
+          throw err;
+        }
+        onebotDispatched = true;
+        const res = await fetch(`${httpUrl}/${action}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(cfg.snowluma?.accessToken ? { authorization: `Bearer ${cfg.snowluma.accessToken}` } : {})
+          },
+          body: JSON.stringify(params),
+          signal: AbortSignal.timeout(20000)
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.status !== 'ok' || body.retcode !== 0) {
+          throw new Error(`OneBot ${action} 失败: ${body.wording || body.retcode || res.status}`);
+        }
+        return body.data;
+      });
+
+      return {
+        messageId: data?.message_id ?? null,
+        summary: shot.summary,
+        bytes: pngInfo.bytes,
+        width: pngInfo.width,
+        height: pngInfo.height,
+        ...(wpCfg.attachVision !== false ? { visionBase64: shot.buffer.toString('base64') } : {})
+      };
+    } catch (error) {
+      if (!onebotDispatched) {
+        if (prevSentAt > 0) webPlayShotSentAt.set(k, prevSentAt);
+        else webPlayShotSentAt.delete(k);
+      }
+      error.status = webPlayHttpStatus(error, 500);
+      throw error;
+    }
+  }
+
+  async function closeWebPlayV2(key, reason = 'manual') {
+    assertWebPlayTargetAllowed(key);
+    if (!webPlayRenderer) return { closed: false, reason: 'not-initialized' };
+    return webPlayRenderer.close(String(reason || 'manual').slice(0, 64));
+  }
+
   // 更新本地 AI 认知（含义/标签/用法）。
   function applyStickerNoteV2(stickerId, note, tags, usage) {
     const patch = {};
@@ -3315,6 +3552,7 @@ const classifierHandlers = new Map();   // sessionId -> onEvent(frame.event)
   dshApiForClassifier = api;
   const companion = createCompanionClient({ api, baseUrl: cfg.dsh.baseUrl, root: path.resolve(ROOT, '../state/liuli-companion'), eligibility: key => ({authorized:isSessionAllowedInCurrentMode(key),paused:socialV2.paused||currentMode!=='reserved2',disabled:cfg.socialV2?.enabled===false}), log });
   cottageRenderer = createCottagePhotoRenderer({ cfg: { cottagePhoto: cfg.socialV2?.cottagePhoto }, stateRoot: path.resolve(ROOT, '../state/liuli-companion'), log });
+  webPlayRenderer = createWebPlayController({ cfg: { socialV2: cfg.socialV2 }, log });
   const companionFlushTimer = setInterval(() => { void companion.flush(); }, 30000);
   companionFlushTimer.unref?.();
   const yieldedIdleTurns = new Set();
@@ -7218,6 +7456,132 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
           }
           return;
         }
+        if (req.method === 'POST' && (url.pathname === '/api/socialV2/web-play' || url.pathname === '/api/socialV2/web-play/send-screenshot' || url.pathname === '/api/socialV2/web-play/close')) {
+          const body = await readBody();
+          if (body.path !== undefined || body.file !== undefined || body.cdpUrl !== undefined || body.expression !== undefined || body.eval !== undefined || body.script !== undefined || body.html !== undefined) {
+            sendJson({ ok: false, error: '禁止传入本地路径、CDP 地址、脚本或 HTML' }, 400);
+            return;
+          }
+          const key = String(body.key ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) {
+            sendJson({ ok: false, error: 'agent token 无效' }, 403); return;
+          }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) {
+            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return;
+          }
+          if (!v2ToolEnabled('webPlay') || cfg.socialV2?.webPlay?.enabled === false) {
+            sendJson({ ok: false, error: '工具未启用：qq_web_play' }, 403); return;
+          }
+          if (currentMode !== 'reserved2') {
+            sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return;
+          }
+          try {
+            assertWebPlayTargetAllowed(key);
+          } catch (error) {
+            sendJson({ ok: false, error: error?.message ?? String(error) }, Number.isInteger(error?.status) ? error.status : 403);
+            return;
+          }
+          if (url.pathname === '/api/socialV2/web-play/close') {
+            try {
+              const closed = await closeWebPlayV2(key, body.reason ?? 'manual');
+              sendJson({ ok: true, key, ...closed });
+            } catch (error) {
+              const status = Number.isInteger(error?.status) ? error.status : 500;
+              sendJson({ ok: false, error: `关闭网页会话失败：${error?.message ?? error}` }, status);
+            }
+            return;
+          }
+          if (url.pathname === '/api/socialV2/web-play') {
+            try {
+              const result = await runWebPlayV2(key, {
+                url: body.url,
+                actions: body.actions,
+                waitAfterMs: body.waitAfterMs,
+                screenshot: body.screenshot !== false
+              });
+              const s = result.summary || {};
+              log(`[web-play] 工具执行网页交互 ${key}: url=${s.url || '-'} actions=${Array.isArray(s.actionResults) ? s.actionResults.length : 0} blocked=${s.blockedNetworkCount || 0} captcha=${Boolean(s.captchaDetected)}`);
+              sendJson({ ok: true, key, ...result });
+            } catch (error) {
+              const status = Number.isInteger(error?.status) ? error.status : 500;
+              log(`[web-play] 工具网页交互失败 ${key}: ${error?.message ?? error}`);
+              sendJson({ ok: false, error: `网页交互失败：${error?.message ?? error}` }, status);
+            }
+            return;
+          }
+          const caption = body.caption !== undefined && body.caption !== null ? String(body.caption).trim().slice(0, 80) : '';
+          const replyToMessageId = body.replyToMessageId;
+          const atUserId = body.atUserId ?? null;
+          if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+          {
+            const guardErr = assertV2HttpSendFreshness(key, getSocialV2State(key));
+            if (guardErr) { sendJson({ ok: false, error: guardErr }, 409); return; }
+          }
+          if (caption && SENSITIVE_RE.test(caption)) {
+            sendJson({ ok: false, error: '配文含敏感信息，已阻止发送' }, 403); return;
+          }
+          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '' && !/^-?[1-9]\d*$/.test(String(replyToMessageId).trim())) {
+            sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
+            return;
+          }
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          const kind2 = keyMatch[1];
+          const id2 = Number(keyMatch[2]);
+          let actualReplyToMessageId = replyToMessageId;
+          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+            const stForReply = getSocialV2State(key);
+            const resolved = await resolveReplyTargetV2(stForReply, kind2, id2, String(replyToMessageId).trim());
+            if (!resolved) {
+              sendJson({ ok: false, error: '无法解析被引用消息，请确认 message id 正确且属于当前会话' }, 400);
+              return;
+            }
+            actualReplyToMessageId = resolved.messageId;
+          }
+          const st = getSocialV2State(key);
+          const sendCfg = cfg.socialV2?.send ?? {};
+          const now = Date.now();
+          const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
+          const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
+          const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
+          const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
+          if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
+            sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
+            return;
+          }
+          st.sendTimes.push(now);
+          if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+          try {
+            const sent = await sendWebPlayScreenshotV2(key, {
+              url: body.url,
+              actions: body.actions,
+              waitAfterMs: body.waitAfterMs,
+              caption,
+              replyToMessageId: actualReplyToMessageId,
+              atUserId
+            });
+            const s = sent.summary || {};
+            const summaryLine = `[图片:网页截图 - ${s.title || s.url || 'web-play'}]`;
+            recordSentMessagesV2(key, [summaryLine]);
+            st.lastAiReplyAt = now;
+            st.lastActionAt = now;
+            st.wakeConfig.noActionCount = 0;
+            saveSocialV2State();
+            scheduleReplyCheckV2(key);
+            log(`[web-play] 工具发送网页截图 ${key}: url=${s.url || '-'} msgId=${sent.messageId ?? 'none'} bytes=${sent.bytes}`);
+            appendActivity(`${key} [web-play] 发送网页截图：${s.title || s.url || '-'}`);
+            sendJson({ ok: true, key, ...sent });
+          } catch (error) {
+            const idx = st.sendTimes.indexOf(now);
+            if (idx >= 0) st.sendTimes.splice(idx, 1);
+            if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+            saveSocialV2State();
+            const status = Number.isInteger(error?.status) ? error.status : 500;
+            log(`[web-play] 工具发送网页截图失败 ${key}: ${error?.message ?? error}`);
+            sendJson({ ok: false, error: `发送网页截图失败：${error?.message ?? error}` }, status);
+          }
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/collect-sticker') {
           if (!stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return; }
           const body = await readBody();
@@ -8509,6 +8873,7 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
           setTimeout(async () => {
             log('控制台：重启桥接');
             processJournal.record('REQUESTED_RESTART');
+            try { await webPlayRenderer?.close?.('bridge-restart'); } catch {}
             try{await closeNativeBeforeExit()}catch(error){processJournal.record('NATIVE_SHUTDOWN_UNKNOWN',{stack:error?.stack??String(error)})}
             // 退出前落盘：SIGINT/SIGTERM 的收尾路径会 saveState()/saveSocialV2State()，
             // 而重启这条路径以前直接 process.exit，500ms 窗口内改动的唤醒配置/计数器会丢。
@@ -12200,6 +12565,13 @@ function currentMediaReplyHintV2(key) {
     const cottageLine = canCottagePhoto
       ? '【小屋近况与实景照片】被问“你在干什么/在忙什么/在哪”时，先结合【星海回响小屋·当前实时状态】（或调用 liuli_cottage_status）明确按你在「星海回响小屋」的当前楼层、区域、活动、穿搭和窗外天色回答；如果对方同时让你“发张图片/发张照片/拍张照/看看你在哪”，必须直接调用 qq_send_cottage_photo 把你此刻在星海回响小屋的真实画面发出去并配合实时状态简短自然回应（严禁用无关表情包或“拍照做不到”敷衍）。\n\n'
       : '';
+    const canWebPlay = isOwnerPrivate && v2ToolEnabled('webPlay') && cfg.socialV2?.webPlay?.enabled !== false;
+    const webPlayDomains = Array.isArray(cfg.socialV2?.webPlay?.allowedDomains)
+      ? cfg.socialV2.webPlay.allowedDomains.map((d) => String(d ?? '').trim()).filter(Boolean)
+      : [];
+    const webPlayLine = canWebPlay
+      ? `【主人专属安全网页互动】当前私聊已为你开放受控网页游玩工具（允许域名：${webPlayDomains.join(', ') || '无'}）。当主人发来白名单里的网页链接或小游戏（如 ${webPlayDomains[0] || '100bcards.com'}）让你打开、点击开包/互动、或“看看出了什么卡/发截图给我”时：\n1) 用 qq_web_play(key, token, url, actions, waitAfterMs) 打开页面并执行点击/拖动/输入/按键/等待动作；返回里包含当前页面文本、可交互控件清单以及你看到的实时画面。\n2) 需要把画面发给主人看时，调用 qq_web_send_screenshot(key, token, caption, ...) 发送当前实时网页截图（不要用 mcp__web-search-safe__web_fetch 抓动态网页小游戏，也不要编造“打不开/只能看文字”）。\n3) 玩完不继续操作时记得调用 qq_web_close 关闭浏览器。\n\n`
+      : '';
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = isPrivate
       ? '【私聊专注】这是与面前用户的 1 对 1 私聊，每条真人消息都是对你说的，不需要@你或喊名字。接着回应对方的新话，不能以“你没喊我”为由不回复；后台排队或收尾不是对方没有发消息。永远对面前的人用「你」，绝对严禁用第三人称「他/对方/用户」称呼面前的人！绝对不要在回复中出现第三人称自言自语旁白（例如绝不说“他一句……”、“他还真承认了”）。\n\n'
@@ -12244,7 +12616,7 @@ function currentMediaReplyHintV2(key) {
     const taskBase = roleLine + identityLine + tokenLine;
     const base = (!isPrivate && peerPolicy)
       ? (peerChatLine + roleLine + destinationStyle + identityLine + tokenLine + initialPromptLine + antiAiLine + stickerLine + cottageLine + statusLine + memoryLine)
-      : (peerChatLine + roleLine + destinationStyle + identityLine + tokenLine + initialPromptLine + groupOverviewLine + antiAiLine + proactiveLine + stickerLine + voiceLine + cottageLine + replyLine + multiPointLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine);
+      : (peerChatLine + roleLine + destinationStyle + identityLine + tokenLine + initialPromptLine + groupOverviewLine + antiAiLine + proactiveLine + stickerLine + voiceLine + cottageLine + webPlayLine + replyLine + multiPointLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine);
     if (reason === 'bootstrap') {
       const chatType = isPrivate ? '私聊' : '群聊';
       return `${base}【引导唤醒】你已接入 QQ ${chatType}会话 ${key}。\n思考过程不会自动发送到 QQ；你的自然语言回复正文会自动发送到 QQ。请直接以第一人称自然语言回复，不要输出工具调用或 XML/DSML 标签。\n请先调用 qq_get_prompt 查看角色、推荐值、可用工具和状态；有待回应的消息先按首回复节奏处理，最后才用 qq_set_wake_config 设置你希望如何被唤醒。`;
@@ -14601,6 +14973,7 @@ startDailyRoutine();
 process.on('SIGINT', async () => {
   processJournal.record('REQUESTED_SIGINT');
   log('退出中…');
+  try { await webPlayRenderer?.close?.('bridge-sigint'); } catch {}
   try{await closeNativeBeforeExit()}catch(error){processJournal.record('NATIVE_SHUTDOWN_UNKNOWN',{stack:error?.stack??String(error)})}
   try { saveState(); } catch (error) { log('退出前保存会话映射失败:', error?.message ?? error); }
   try { shutdownSaveSocialV2?.(); } catch (error) { log('退出前保存 socialV2 状态失败:', error?.message ?? error); }
@@ -14609,6 +14982,7 @@ process.on('SIGINT', async () => {
 });
 process.on('SIGTERM', async () => {
   processJournal.record('REQUESTED_SIGTERM');
+  try { await webPlayRenderer?.close?.('bridge-sigterm'); } catch {}
   try{await closeNativeBeforeExit()}catch(error){processJournal.record('NATIVE_SHUTDOWN_UNKNOWN',{stack:error?.stack??String(error)})}
   try { saveState(); } catch (error) { log('退出前保存会话映射失败:', error?.message ?? error); }
   try { shutdownSaveSocialV2?.(); } catch (error) { log('退出前保存 socialV2 状态失败:', error?.message ?? error); }
@@ -14640,6 +15014,7 @@ process.on('exit', () => releaseLock());
 main().catch(async (error) => {
   processJournal.record('FATAL_MAIN',{stack:error?.stack??String(error)});
   log('启动/主循环失败:',error?.stack??error?.message??error);
+  try { await webPlayRenderer?.close?.('bridge-fatal'); } catch {}
   try{await closeNativeBeforeExit()}catch(shutdownError){processJournal.record('NATIVE_SHUTDOWN_UNKNOWN',{stack:shutdownError?.stack??String(shutdownError)})}
   safeConsoleError('[bridge] 启动失败:', error);
   process.exit(1);
