@@ -27,6 +27,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { OWNER_TOOLS, isOwnerAgent, nativeModeEnabled, isGameTurn, GAME_READ_TOOLS } from './numen-owner-policy.program-20261029.mjs'
 import { apply as applyOwnerTools } from './qq-numen-owner-tools.program-20261029.mjs'
+// web-play owner-private policy inlined below (keeps VM audit tests import-free)
 
 export const name = 'qq-tool-restrict'
 
@@ -199,7 +200,7 @@ const OWNER_WEB_TOOLS = new Set([
   'qq_web_play',
   'qq_web_send_screenshot',
   'qq_web_close',
-])
+]);
 
 // 「分流已启用」标志：该文件存在时，旧 Minecraft MCP（假玩家）工具一律拒绝执行。
 // 目的：分类器判 chat 或异常时，琉璃不得绕过 Numen 直接用旧工具操作游戏。
@@ -242,16 +243,37 @@ function isOwnerQqDrawingSession(agent) {
     if (!agent?.id || agent.id !== agent.session?.id) return false
     const root = resolveBridgeRootForComfy()
     if (!root) return false
-    const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8'))
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''))
     const ownerQQ = String(cfg.ownerQQ ?? '').trim()
     if (!/^\d+$/.test(ownerQQ)) return false
-    const state = JSON.parse(fs.readFileSync(path.join(root, 'state', 'sessions.json'), 'utf8'))
+    const state = JSON.parse(fs.readFileSync(path.join(root, 'state', 'sessions.json'), 'utf8').replace(/^\uFEFF/, ''))
     const key = `private:${ownerQQ}`
     if (state.sessions?.[key] !== agent.id) return false
     const policy = JSON.parse(state.sessionPolicies?.[key] ?? 'null')
     return Array.isArray(policy)
       && ['reserved2', 'chat', 'reserved', 'closed-agent'].includes(policy[0])
       && ['qq-chat-v2', 'qq-chat'].includes(policy[1])
+  } catch {
+    return false
+  }
+}
+
+function isOwnerQqWebSession(agent) {
+  try {
+    if (!agent?.id || agent.id !== agent.session?.id) return false
+    const root = resolveBridgeRootForComfy()
+    if (!root) return false
+    if (isGameTurn(agent, root)) return false
+    const cfg = JSON.parse(fs.readFileSync(path.join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''))
+    if (cfg?.numenNative?.enabled === true && !agent?.session?.snapshotEvents) return false
+    if (cfg?.socialV2?.enabled === false || cfg?.socialV2?.tools?.webPlay === false || cfg?.socialV2?.webPlay?.enabled === false) return false
+    const ownerQQ = String(cfg?.ownerQQ ?? '').trim()
+    if (!/^\d+$/.test(ownerQQ)) return false
+    const state = JSON.parse(fs.readFileSync(path.join(root, 'state', 'sessions.json'), 'utf8').replace(/^\uFEFF/, ''))
+    const key = `private:${ownerQQ}`
+    if (state?.sessions?.[key] !== agent.id) return false
+    const policy = JSON.parse(state?.sessionPolicies?.[key] ?? 'null')
+    return Array.isArray(policy) && policy[0] === 'reserved2' && ['qq-chat-v2', 'qq-chat'].includes(policy[1])
   } catch {
     return false
   }
@@ -310,15 +332,25 @@ export function apply(ctx) {
   if (typeof ctx.on === 'function') {
     ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
       const assembled = await next()
-      const baseTools = assembled.tools.filter((tool) =>
-        !((routingBlockActive() || nativeModeEnabled()) && tool.name.startsWith('mcp__minecraft__'))
-        && !(tool.name.startsWith('mcp__numen__') && tool.name !== 'mcp__numen__list_companions')
-        && (!isGameTurn(_context.agent) || GAME_READ_TOOLS.has(tool.name))
-        && (!OWNER_TOOLS.has(tool.name) || isOwnerAgent(_context.agent))
-        && !RESTRICTED_SET.has(tool.name))
-      const comfyAllowed = !isGameTurn(_context.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(_context.agent)
-      const visibleBase = comfyAllowed ? baseTools : baseTools.filter((tool) => !tool.name.startsWith('mcp__comfyui__'))
-      const tools = comfyAllowed ? visibleBase : visibleBase.filter((tool) => !OWNER_WEB_TOOLS.has(tool.name))
+      const root = resolveBridgeRootForComfy() || undefined
+      const gameTurn = isGameTurn(_context?.agent, root)
+      const ownerAllowed = isOwnerAgent(_context?.agent)
+      const comfyAllowed = !gameTurn && isOwnerQqDrawingSession(_context?.agent)
+      const webPlayAllowed = isOwnerQqWebSession(_context?.agent)
+      const legacyMcBlocked = routingBlockActive() || nativeModeEnabled()
+      const tools = assembled.tools.filter((tool) => {
+        const toolName = tool?.name
+        if (typeof toolName !== 'string' || !toolName) return false
+        if (RESTRICTED_SET.has(toolName)) return false
+        if (legacyMcBlocked && toolName.startsWith('mcp__minecraft__')) return false
+        if (toolName.startsWith('mcp__numen__') && toolName !== 'mcp__numen__list_companions') return false
+        if (gameTurn && !GAME_READ_TOOLS.has(toolName)) return false
+        if (OWNER_TOOLS.has(toolName)) return ownerAllowed
+        if (toolName.startsWith('mcp__comfyui__')) return comfyAllowed
+        if (OWNER_WEB_TOOLS.has(toolName)) return webPlayAllowed
+        if (SAFE_EXACT.has(toolName)) return true
+        return SAFE_PREFIXES.some((prefix) => toolName.startsWith(prefix))
+      })
       return tools.length === assembled.tools.length ? assembled : { ...assembled, tools }
     })
   }
@@ -330,7 +362,7 @@ export function apply(ctx) {
     if (isGameTurn(exec?.agent) && !GAME_READ_TOOLS.has(name)) return '游戏来源回合只允许只读工具及受限游戏回复，不能修改 QQ 人设/记忆或发送 QQ 消息'
     if (OWNER_TOOLS.has(name)) return isOwnerAgent(exec?.agent) ? undefined : '仅主人当前私聊会话可执行 Numen 动作'
     if (name.startsWith('mcp__comfyui__')) return (!isGameTurn(exec?.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(exec?.agent)) ? undefined : '仅主人当前私聊会话可使用本地生图能力'
-    if (OWNER_WEB_TOOLS.has(name)) return (!isGameTurn(exec?.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(exec?.agent)) ? undefined : '仅主人当前私聊会话可使用安全网页交互能力'
+    if (OWNER_WEB_TOOLS.has(name)) return isOwnerQqWebSession(exec?.agent) ? undefined : '仅主人当前私聊会话可使用安全网页交互能力'
     if (SAFE_EXACT.has(name)) return
     // 分流启用后，Minecraft 只能经 Numen 执行；旧 MCP 假玩家工具在执行期被阻断。
     if (nameIsMcBlocked(name)) {
