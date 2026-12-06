@@ -90,7 +90,8 @@
     "injectMax": 8,
     "learnerPreset": "qq-chat",
     "workspaceTitle": "QQ 黑话学习",
-    "autoResearch": true
+    "autoResearch": true,
+    "researchTimeoutMs": 240000
   },
   "social": {
     "enabled": true,
@@ -262,7 +263,14 @@
       "syncTtlMs": 180000,
       "maxListCount": 500,
       "includeInPrompt": true,
-      "promptMaxStickers": 8,
+      "promptMaxStickers": 10,
+      "nudgeAfterTurns": 2,
+      "autoFallback": {
+        "enabled": true,
+        "privateAfterTurns": 4,
+        "groupAfterTurns": 4,
+        "minReplyChars": 8
+      },
       "collect": {
         "enabled": true,
         "maxPerMinute": 0,
