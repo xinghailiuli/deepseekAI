@@ -376,11 +376,11 @@
     ]
   },
   "webSearch": {
-    "provider": "auto",
+    "provider": "dsh-magpie-connect",
     "apiKey": "",
-    "apiKeyEnv": "***",
+    "apiKeyEnv": "",
     "baseURL": "",
-    "model": "deepseek-v4-flash",
+    "model": "auto/deepseek-v4.1-flash",
     "maxUses": 5,
     "maxTokens": 4096,
     "maxResults": 8,
