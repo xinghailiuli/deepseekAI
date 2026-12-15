@@ -338,6 +338,7 @@ export function apply(ctx) {
       const comfyAllowed = !gameTurn && isOwnerQqDrawingSession(_context?.agent)
       const webPlayAllowed = isOwnerQqWebSession(_context?.agent)
       const legacyMcBlocked = routingBlockActive() || nativeModeEnabled()
+      if (!Array.isArray(assembled?.tools)) return assembled
       const tools = assembled.tools.filter((tool) => {
         const toolName = tool?.name
         if (typeof toolName !== 'string' || !toolName) return false

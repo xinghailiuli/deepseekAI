@@ -15142,8 +15142,11 @@ const mcMessageId = event?.message_id != null ? String(event.message_id) : (even
                     wakeConfigMissCount.delete(key);
                   } else {
                     const currentMiss = (wakeConfigMissCount.get(key) ?? 0) + 1;
-                    const maxReminders = Number(cfg.socialV2?.wake?.maxWakeConfigReminders) || 2;
-                    if (currentMiss < maxReminders) {
+                    const rawMaxReminders = cfg.socialV2?.wake?.maxWakeConfigReminders;
+                    const maxReminders = rawMaxReminders === undefined || rawMaxReminders === null
+                      ? 2
+                      : Math.max(0, Number(rawMaxReminders) || 0);
+                    if (currentMiss <= maxReminders && maxReminders > 0) {
                       wakeConfigMissCount.set(key, currentMiss);
                       pendingWakeKeys.add(key);
                       activeWakeReminderKeys.add(key);

@@ -81,7 +81,7 @@
   "slang": {
     "enabled": true,
     "extractMinMessages": 10,
-    "extractCooldownMs": 300000,
+    "extractCooldownMs": 1800000,
     "inferenceThresholds": [
       2,
       4,
@@ -91,7 +91,7 @@
     "learnerPreset": "qq-chat",
     "workspaceTitle": "QQ 黑话学习",
     "autoResearch": true,
-    "researchTimeoutMs": 240000
+    "researchTimeoutMs": 60000
   },
   "social": {
     "enabled": true,
@@ -225,12 +225,12 @@
       "recommendedQuestion": true,
       "recommendedPoke": true,
       "recommendedHint": "如果你要在群聊里潜水，推荐先调用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话就可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看 newMessages，判断不需要你参与可直接沉睡，若参与了则下次想睡需再等观察窗口。私聊不需要 5 分钟沉睡前观察，回完话直接结束本轮即可。潜水时长推荐 5~120 分钟，普通消息概率 0.02；@/名字/关键词/提问唤醒建议保持开启。需要等特定某人/某几人时，可额外设置 triggers.speakerIds。",
-      "batchWindowMs": 2500,
+      "batchWindowMs": 1000,
       "privateBatchWindowMs": 500,
       "maxWakePerMinute": 0,
       "maxWakePerHour": 0,
       "noActionLimit": 3,
-      "maxWakeConfigReminders": 2,
+      "maxWakeConfigReminders": 0,
       "autoRolloverTokens": 160000
     },
     "send": {
