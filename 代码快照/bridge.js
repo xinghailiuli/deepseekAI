@@ -7774,6 +7774,7 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
           const keyMatch = /^(group|private):(\d+)$/.exec(key);
           if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
           const kind2 = keyMatch[1];
+          if (kind2 !== 'private') { sendJson({ ok: false, error: '小屋实景照片仅限私聊发送' }, 403); return; }
           const id2 = Number(keyMatch[2]);
           if (!modeAllowed(key, kind2, id2, cfg, currentMode)) {
             sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return;
@@ -7821,6 +7822,7 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
           const keyMatch = /^(group|private):(\d+)$/.exec(key);
           if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
           const kind2 = keyMatch[1];
+          if (kind2 !== 'private') { sendJson({ ok: false, error: '小屋实景照片仅限私聊发送' }, 403); return; }
           const id2 = Number(keyMatch[2]);
           if (!modeAllowed(key, kind2, id2, cfg, currentMode)) {
             sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return;
@@ -7970,6 +7972,7 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
           }
           const keyMatch = /^(group|private):(\d+)$/.exec(key);
           const kind2 = keyMatch[1];
+          if (kind2 !== 'private') { sendJson({ ok: false, error: '小屋实景照片仅限私聊发送' }, 403); return; }
           const id2 = Number(keyMatch[2]);
           let actualReplyToMessageId = replyToMessageId;
           if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
@@ -13120,7 +13123,7 @@ function currentMediaReplyHintV2(key) {
     const voiceHint = buildVoiceStrategyHint({ key, enabled: cfg.socialV2?.voice?.enabled !== false,
       canSay: v2ToolEnabled('say'), canLibrary: v2ToolEnabled('sendVoice') });
     const voiceLine = [voiceHint, currentMediaReplyHintV2(key)].filter(Boolean).join('\n\n') + '\n\n';
-    const canCottagePhoto = v2ToolEnabled('sendCottagePhoto') && cfg.socialV2?.cottagePhoto?.enabled !== false;
+    const canCottagePhoto = isPrivate && v2ToolEnabled('sendCottagePhoto') && cfg.socialV2?.cottagePhoto?.enabled !== false;
     const cottageLine = canCottagePhoto
       ? '【小屋近况与实景照片】仅当对方问你“在哪/具体位置”或让你“发张图片/拍张照/看看你在哪”时，才结合【星海回响小屋·当前实时状态】（或 liuli_cottage_status）回答真实所在并直接调用 qq_send_cottage_photo 发出实景画面（绝不推脱“拍照做不到”）；平时随口问“在干啥”优先抛冷笑话、段子或生活歪理，别每次都死板复读楼层和家具。\n\n'
       : '';
@@ -13210,7 +13213,7 @@ function currentMediaReplyHintV2(key) {
       const groupAngles = [
         '灵感视角（小黑盒逛帖）：先用 hb_list（必要时再用 hb_read_post）看看小黑盒今天的热帖，挑一个好笑、离谱或带槽点的内容，像群友刚刷到帖子顺嘴甩进群里那样聊一句（别直接贴长文或硬广）。',
         '灵感视角（热点/梗搜寻）：用 mcp__web-search-safe__web_search 搜一个今天的游戏、动漫或网络热梗，结合群友平时兴趣或最近聊过的梗挑一个有意思的切入点自然开口。',
-        '灵感视角（记忆/小屋/互动）：翻一翻本群记忆（memory）里上次没聊完的事，或者看看 liuli_cottage_status 小屋此刻在干嘛（注意严禁在群里提日记或主人私聊），直接接茬吐槽，也可以顺手发张贴合情绪的表情包（qq_send_sticker）或轻拍一下熟人（qq_send_poke）。'
+        '灵感视角（记忆/互动）：翻一翻本群记忆（memory）里上次没聊完的事，直接接茬吐槽，也可以顺手发张贴合情绪的表情包（qq_send_sticker）或轻拍一下熟人（qq_send_poke）。严禁在群里提小屋日常、浇水/喝茶日志、日记或主人私聊内容。'
       ];
       const chosenAngle = groupAngles[Math.floor(Math.random() * groupAngles.length)];
       return `${base}【主动机会】${key}\n原因：这是一次群聊主动冒泡机会，必须带真实具体的内容进场。\n本次推荐切入：${chosenAngle}\n也可以视情况改用另外两个视角之一；说话短促自然（1~2 句，最多配一张表情包或一个拍一拍）。\n【严格禁令】绝对禁止「群里好安静」「有人吗」「都早上八点多了还是没人」「怎么没人说话」等空洞查岗或报时氛围句；找不到真正有意思的切入点就直接安静收尾（qq_mark_read 或 qq_set_wake_config），绝不硬凑开场白。`;

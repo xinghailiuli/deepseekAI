@@ -190,6 +190,9 @@ const SAFE_EXACT = new Set([
   'mc_last_actions',
   'mcp__numen__list_companions',
   'liuli_books',
+]);
+
+const PRIVATE_COMPANION_TOOLS = new Set([
   'liuli_cottage_status',
 ]);
 
@@ -347,6 +350,7 @@ export function apply(ctx) {
         if (toolName.startsWith('mcp__numen__') && toolName !== 'mcp__numen__list_companions') return false
         if (gameTurn && !GAME_READ_TOOLS.has(toolName)) return false
         if (OWNER_TOOLS.has(toolName)) return ownerAllowed
+        if (PRIVATE_COMPANION_TOOLS.has(toolName) || toolName.startsWith('mcp__diary__')) return ownerAllowed
         if (toolName.startsWith('mcp__comfyui__')) return comfyAllowed
         if (OWNER_WEB_TOOLS.has(toolName)) return webPlayAllowed
         if (SAFE_EXACT.has(toolName)) return true
@@ -362,6 +366,7 @@ export function apply(ctx) {
     if (typeof name !== 'string' || name.length === 0) return '工具名无效，已拒绝'
     if (isGameTurn(exec?.agent) && !GAME_READ_TOOLS.has(name)) return '游戏来源回合只允许只读工具及受限游戏回复，不能修改 QQ 人设/记忆或发送 QQ 消息'
     if (OWNER_TOOLS.has(name)) return isOwnerAgent(exec?.agent) ? undefined : '仅主人当前私聊会话可执行 Numen 动作'
+    if (PRIVATE_COMPANION_TOOLS.has(name) || name.startsWith('mcp__diary__')) return isOwnerAgent(exec?.agent) ? undefined : '小屋状态与日记工具仅限主人私聊会话使用，禁止在群聊调用'
     if (name.startsWith('mcp__comfyui__')) return (!isGameTurn(exec?.agent, resolveBridgeRootForComfy() || undefined) && isOwnerQqDrawingSession(exec?.agent)) ? undefined : '仅主人当前私聊会话可使用本地生图能力'
     if (OWNER_WEB_TOOLS.has(name)) return isOwnerQqWebSession(exec?.agent) ? undefined : '仅主人当前私聊会话可使用安全网页交互能力'
     if (SAFE_EXACT.has(name)) return
