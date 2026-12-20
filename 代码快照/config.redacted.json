@@ -13,7 +13,7 @@
   "dsh": {
     "baseUrl": "http://127.0.0.1:19387",
     "provider": "dsh-magpie-connect",
-    "model": "auto/deepseek-v4.1-flash",
+    "model": "opencode-zen-2/deepseek-v4.1-flash",
     "reasoningEffort": "low",
     "authToken": "",
     "authHeader": "authorization",
@@ -21,7 +21,7 @@
     "allowRemote": false,
     "fallback": {
       "provider": "dsh-magpie-connect",
-      "model": "auto/glm-5.3-flash"
+      "model": "opencode-zen-2/glm-5.3-flash"
     }
   },
   "role": {
@@ -380,7 +380,7 @@
     "apiKey": "",
     "apiKeyEnv": "",
     "baseURL": "",
-    "model": "auto/deepseek-v4.1-flash",
+    "model": "opencode-zen-2/deepseek-v4.1-flash",
     "maxUses": 5,
     "maxTokens": 4096,
     "maxResults": 8,
