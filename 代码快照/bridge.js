@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { withGroupPeerMention } from './group-peer-mention.js';
 import { createGroupPeerWakeGate } from './group-peer-wake.js';
 import { createPeerChatGuard, isSilenceNarration } from './peer-chat-guard.js';
+import { shouldUseFastPath, buildFastMessages, requestFastReply } from './fast-reply.mjs';
 import os from 'node:os';
 import http from 'node:http';
 import net from 'node:net';
@@ -4708,6 +4709,7 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
     goodError: '',
     goodCheckedAt: 0,
     degraded: false,      // 当前是否处于"已告警"状态（边沿触发，避免刷屏）
+    degradedSince: 0,     // 首次检测到异常的时间戳（用于静默期防抖）
     reason: '',
   };
 
@@ -4764,16 +4766,25 @@ const activeWakeReminderKeys = new Set(); // convKey：当前正在运行唤醒�
   /** 边沿触发地告警/恢复，避免每轮探测都刷一行日志。 */
   function reportSnowlumaHealth() {
     const snap = snowlumaHealthSnapshot();
-    if (snap.degraded && !snowlumaHealth.degraded) {
-      snowlumaHealth.degraded = true;
-      snowlumaHealth.reason = snap.hint ?? '';
-      log(`⚠️ SnowLuma 上游不健康：${snap.hint}`);
-      log('   这不是桥接的问题：桥接没有任何原生/注入面，也不控制 SnowLuma 或 QQ。');
-      log('   排查：SnowLuma 的 logs/snowluma-*.log 里搜 [Hook]（看是否有 "receive path stale" 或 "process enumeration timed out"）。');
-    } else if (!snap.degraded && snowlumaHealth.degraded) {
-      snowlumaHealth.degraded = false;
-      snowlumaHealth.reason = '';
-      log('✅ SnowLuma 上游已恢复正常（good≠false 且事件包在流动）');
+    const debounceMs = Math.max(0, Number(cfg.snowluma?.staleDebounceMs) || 180_000);
+    if (snap.degraded) {
+      if (!snowlumaHealth.degradedSince) snowlumaHealth.degradedSince = Date.now();
+      const heldMs = Date.now() - snowlumaHealth.degradedSince;
+      // 仅针对 good=false 静默自评做防抖，避免夜间无消息 105s 误报刷屏；silent（WS 心跳断流）立即告警。
+      if (!snowlumaHealth.degraded && (snap.silent || heldMs >= debounceMs)) {
+        snowlumaHealth.degraded = true;
+        snowlumaHealth.reason = snap.hint ?? '';
+        log(`⚠️ SnowLuma 上游不健康（持续 ${Math.round(heldMs / 1000)}s）：${snap.hint}`);
+        log('   这不是桥接的问题：桥接没有任何原生/注入面，也不控制 SnowLuma 或 QQ。');
+        log('   排查：SnowLuma 的 logs/snowluma-*.log 里搜 [Hook]（看是否有 "receive path stale" 或 "process enumeration timed out"）。');
+      }
+    } else {
+      snowlumaHealth.degradedSince = 0;
+      if (snowlumaHealth.degraded) {
+        snowlumaHealth.degraded = false;
+        snowlumaHealth.reason = '';
+        log('✅ SnowLuma 上游已恢复正常（good≠false 且事件包在流动）');
+      }
     }
   }
 
@@ -13500,6 +13511,69 @@ async function sendWakePromptV2(key, reason) {
     st.lastWakeReason = reason;
     v2TurnWaitStats.delete(key);
     saveSocialV2State();
+    // D: 轻量直连秒回快路（仅普通文字对话；遇到工具意图/图片/[NEED_DSH]/异常自动无损回退给 DSH）
+    const fastCfg = cfg.socialV2?.fastPath;
+    if (fastCfg?.enabled === true) {
+      try {
+        const unreadList = Array.isArray(st.unread) ? st.unread : [];
+        const hasUnreadMedia = unreadList.some((m) => Array.isArray(m?.media) && m.media.length > 0);
+        const gate = shouldUseFastPath({ key, reason, unread: unreadList, hasMedia: hasUnreadMedia, fastCfg });
+        if (gate.ok) {
+          let personaText = '';
+          try {
+            const rs = readRoleState();
+            if (rs?.role) {
+              const safeName = sanitizeRoleName(rs.role);
+              const rf = path.resolve(path.join(ROLES_DIR, safeName + '.md'));
+              if (safeName && rf.startsWith(path.resolve(ROLES_DIR) + path.sep) && fs.existsSync(rf)) {
+                personaText = fs.readFileSync(rf, 'utf8');
+              }
+            }
+          } catch {}
+          const fastMsgs = buildFastMessages({
+            persona: personaText,
+            recentMessages: Array.isArray(st.recentMessages) ? st.recentMessages : [],
+            unread: unreadList,
+            isPrivate: gate.isPrivate,
+            isOwnerPrivate: Boolean(cfg.ownerQQ && key === `private:${String(cfg.ownerQQ)}`),
+            maxPersonaChars: fastCfg.maxPersonaChars,
+            historyLimit: fastCfg.historyLimit,
+            selfName: cfg.socialV2?.selfName || '大肥鱼',
+          });
+          const fastRes = await requestFastReply({ fastCfg, messages: fastMsgs });
+          if (fastRes.mode === 'reply') {
+            const prepared = prepareCompletedAssistantReply(key, fastRes.text, {
+              sendToolSucceeded: false,
+              turnDidClosingTool: false,
+              turnDidSetWakeConfig: false,
+              waitStats: null,
+              turnStartAt: Date.now(),
+              recoverPseudoSend: false,
+            });
+            if (prepared.status === 'ready') {
+              log(`[fast-path] 直连回复 ${key}（${reason}）${fastRes.ms}ms via ${fastRes.model}`);
+              const delivered = await deliverPreparedReserved2Reply(key, prepared, { updateV2ReplyState: true, fromWaitFlush: false });
+              if (delivered?.actionTaken) { if (hadFiniteSleep && String(key).startsWith('group:')) { st.wakeConfig.sleepUntil = prevSleepUntil; st.wakeConfig.infinite = false; saveSocialV2State(); setupSleepTimerV2(key); } return; }
+            } else if (prepared.status === 'audit_blocked') {
+              log(`⚠️ [fast-path] 回复被安全策略拦截 (${key})`);
+              appendActivity(`${key} [fast-path] 回复被拦截（疑似敏感信息）`);
+              return;
+            } else {
+              log(`[fast-path] 预处理状态 ${prepared.status}，回退 DSH (${key})`);
+            }
+          } else if (fastRes.mode === 'silent') {
+            log(`[fast-path] 静默 ${key}（${reason}）${fastRes.ms}ms`);
+            if (st.lastUnreadSeq) { acknowledgeAutomaticReplyV2(st); saveSocialV2State(); }
+            if (hadFiniteSleep && String(key).startsWith('group:')) { st.wakeConfig.sleepUntil = prevSleepUntil; st.wakeConfig.infinite = false; saveSocialV2State(); setupSleepTimerV2(key); }
+            return;
+          } else {
+            log(`[fast-path] 回退 DSH (${key}): ${fastRes.why || 'unknown'} (${fastRes.ms ?? 0}ms)`);
+          }
+        }
+      } catch (fpErr) {
+        log(`[fast-path] 异常回退 DSH (${key}): ${fpErr?.message ?? fpErr}`);
+      }
+    }
     const promptText = buildWakePromptV2(key, reason);
     log(`[reserved2] 唤醒 ${key}（${reason}）`);
     const rollbackWakeTime = () => {

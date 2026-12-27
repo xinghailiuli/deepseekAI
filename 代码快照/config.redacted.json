@@ -13,7 +13,7 @@
   "dsh": {
     "baseUrl": "http://127.0.0.1:19387",
     "provider": "dsh-magpie-connect",
-    "model": "opencode-zen-2/deepseek-v4.1-flash",
+    "model": "auto/deepseek-v4.1-flash",
     "reasoningEffort": "low",
     "authToken": "",
     "authHeader": "authorization",
@@ -21,7 +21,7 @@
     "allowRemote": false,
     "fallback": {
       "provider": "dsh-magpie-connect",
-      "model": "opencode-zen-2/glm-5.3-flash"
+      "model": "auto/glm-5.3-flash"
     }
   },
   "role": {
@@ -34,7 +34,8 @@
     "followDiscoveredEndpoint": false,
     "silenceWarnMs": 600000,
     "launcherPath": "D:\\deepseenhanress\\qq-bot\\SnowLuma\\launcher.bat",
-    "homeDir": "D:\\deepseenhanress\\qq-bot\\SnowLuma"
+    "homeDir": "D:\\deepseenhanress\\qq-bot\\SnowLuma",
+    "staleDebounceMs": 180000
   },
   "ownerQQ": 3244998247,
   "sessionCwd": "",
@@ -80,8 +81,8 @@
   },
   "slang": {
     "enabled": true,
-    "extractMinMessages": 10,
-    "extractCooldownMs": 1800000,
+    "extractMinMessages": 25,
+    "extractCooldownMs": 7200000,
     "inferenceThresholds": [
       2,
       4,
@@ -231,7 +232,7 @@
       "maxWakePerHour": 0,
       "noActionLimit": 3,
       "maxWakeConfigReminders": 0,
-      "autoRolloverTokens": 160000
+      "autoRolloverTokens": 45000
     },
     "send": {
       "burstEnabled": true,
@@ -319,13 +320,13 @@
       "fatalNotify": false
     },
     "context": {
-      "recentLimit": 60,
-      "unreadLimit": 30,
-      "contextWindow": 20,
+      "recentLimit": 25,
+      "unreadLimit": 20,
+      "contextWindow": 12,
       "inlineWakeMessages": true,
-      "wakeMessageLimit": 30,
-      "wakeRecentLimit": 6,
-      "wakeMaxChars": 12000
+      "wakeMessageLimit": 20,
+      "wakeRecentLimit": 4,
+      "wakeMaxChars": 6000
     },
     "initialPromptMaxChars": 2000,
     "media": {
@@ -373,14 +374,27 @@
         ],
         "reason": "dailyNight"
       }
-    ]
+    ],
+    "fastPath": {
+      "enabled": true,
+      "baseUrl": "http://127.0.0.1:3425",
+      "model": "auto/glm-5.3-flash",
+      "reasoningEffort": "low",
+      "timeoutMs": 12000,
+      "maxTokens": 220,
+      "historyLimit": 10,
+      "maxPersonaChars": 1600,
+      "allowGroups": true,
+      "allowPrivate": true,
+      "allowImages": false
+    }
   },
   "webSearch": {
     "provider": "dsh-magpie-connect",
     "apiKey": "",
     "apiKeyEnv": "",
     "baseURL": "",
-    "model": "opencode-zen-2/deepseek-v4.1-flash",
+    "model": "auto/deepseek-v4.1-flash",
     "maxUses": 5,
     "maxTokens": 4096,
     "maxResults": 8,
